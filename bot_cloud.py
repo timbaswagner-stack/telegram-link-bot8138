@@ -25,8 +25,10 @@ def ensure_package(mod, pkg):
 ensure_package("telebot", "pyTelegramBotAPI")
 ensure_package("yt_dlp", "yt-dlp")
 ensure_package("imageio_ffmpeg", "imageio-ffmpeg")
+ensure_package("requests", "requests")
 
 import imageio_ffmpeg
+import requests
 import telebot
 from telebot import types
 import yt_dlp
@@ -106,6 +108,47 @@ def split_chunks(path, prefix, target_mb=44.0):
   return res if res else [path]
 
 
+def download_via_cobalt(url, mode, pref):
+  qual = "1080" if "1080" in mode else ("720" if "720" in mode else "480")
+  payload = {
+      "url": url,
+      "videoQuality": qual,
+      "youtubeVideoCodec": "h264",
+      "downloadMode": (
+          "audio"
+          if mode == "dl_mp3"
+          else ("mute" if mode == "dl_1080_mute" else "auto")
+      ),
+      "audioFormat": "mp3",
+  }
+  headers = {"Accept": "application/json", "Content-Type": "application/json"}
+  instances = [
+      "https://cobalt.tools",
+      "https://kwiatekmiki.com",
+      "https://canine.tools",
+  ]
+  for api in instances:
+    try:
+      r = requests.post(api, json=payload, headers=headers, timeout=20)
+      if r.status_code == 200:
+        data = r.json()
+        dl_url = data.get("url")
+        if dl_url:
+          ext = "mp3" if mode == "dl_mp3" else "mp4"
+          out_path = f"{pref}.{ext}"
+          with requests.get(dl_url, stream=True, timeout=180) as stream:
+            stream.raise_for_status()
+            with open(out_path, "wb") as f:
+              for chunk in stream.iter_content(chunk_size=1024 * 1024):
+                if chunk:
+                  f.write(chunk)
+          if os.path.exists(out_path) and os.path.getsize(out_path) > 10000:
+            return out_path, data.get("filename", "YouTube Media")
+    except Exception:
+      continue
+  return None, None
+
+
 def make_kb(lid):
   kb = types.InlineKeyboardMarkup(row_width=1)
   kb.add(
@@ -172,60 +215,69 @@ def on_cb(call):
     )
     return
   bot.answer_callback_query(call.id, "Загружаю...")
-  bot.edit_message_text("⏳ Скачиваю файл...", cid, mid)
+  bot.edit_message_text("⏳ Скачиваю файл (обхожу защиту)...", cid, mid)
   pref = f"m_{cid}_{int(time.time())}"
-  opts = {
-      "outtmpl": f"{pref}.%(ext)s",
-      "ffmpeg_location": FFMPEG,
-      "noplaylist": True,
-      "quiet": True,
-      "no_warnings": True,
-      "extractor_args": {
-          "youtube": {"player_client": ["android", "ios", "tv", "web"]}
-      },
-  }
-  if os.path.exists("cookies.txt"):
-    opts["cookiefile"] = "cookies.txt"
-
-  if mode == "dl_1080":
-    opts["format"] = (
-        "bestvideo[height<=1080][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best"
-    )
-    opts["merge_output_format"] = "mp4"
-  elif mode == "dl_1080_mute":
-    opts["format"] = (
-        "bestvideo[height<=1080][vcodec^=avc1]/bestvideo[height<=1080]/best[height<=1080]"
-    )
-  elif mode == "dl_720":
-    opts["format"] = (
-        "bestvideo[height<=720][vcodec^=avc1]+bestaudio[ext=m4a]/best[height<=720]/best"
-    )
-    opts["merge_output_format"] = "mp4"
-  elif mode == "dl_480":
-    opts["format"] = (
-        "bestvideo[height<=480][vcodec^=avc1]+bestaudio[ext=m4a]/best[height<=480]/best"
-    )
-    opts["merge_output_format"] = "mp4"
-  elif mode == "dl_mp3":
-    opts["format"] = "bestaudio/best"
-    opts["postprocessors"] = [{
-        "key": "FFmpegExtractAudio",
-        "preferredcodec": "mp3",
-        "preferredquality": "192",
-    }]
+  dl_file, title = None, "media"
 
   try:
-    with yt_dlp.YoutubeDL(opts) as ydl:
-      info = ydl.extract_info(url, download=True)
-      title = info.get("title", "media")
-    dl_file = next(
-        (
-            f
-            for f in os.listdir(".")
-            if f.startswith(pref) and "_part_" not in f
-        ),
-        None,
-    )
+    if "youtube.com" in url or "youtu.be" in url:
+      dl_file, c_title = download_via_cobalt(url, mode, pref)
+      if c_title:
+        title = c_title
+
+    if not dl_file:
+      opts = {
+          "outtmpl": f"{pref}.%(ext)s",
+          "ffmpeg_location": FFMPEG,
+          "noplaylist": True,
+          "quiet": True,
+          "no_warnings": True,
+          "extractor_args": {
+              "youtube": {"player_client": ["tv_embedded", "mweb", "ios"]}
+          },
+      }
+      if os.path.exists("cookies.txt"):
+        opts["cookiefile"] = "cookies.txt"
+
+      if mode == "dl_1080":
+        opts["format"] = (
+            "bestvideo[height<=1080][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best"
+        )
+        opts["merge_output_format"] = "mp4"
+      elif mode == "dl_1080_mute":
+        opts["format"] = (
+            "bestvideo[height<=1080][vcodec^=avc1]/bestvideo[height<=1080]/best[height<=1080]"
+        )
+      elif mode == "dl_720":
+        opts["format"] = (
+            "bestvideo[height<=720][vcodec^=avc1]+bestaudio[ext=m4a]/best[height<=720]/best"
+        )
+        opts["merge_output_format"] = "mp4"
+      elif mode == "dl_480":
+        opts["format"] = (
+            "bestvideo[height<=480][vcodec^=avc1]+bestaudio[ext=m4a]/best[height<=480]/best"
+        )
+        opts["merge_output_format"] = "mp4"
+      elif mode == "dl_mp3":
+        opts["format"] = "bestaudio/best"
+        opts["postprocessors"] = [{
+            "key": "FFmpegExtractAudio",
+            "preferredcodec": "mp3",
+            "preferredquality": "192",
+        }]
+
+      with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=True)
+        title = info.get("title", "media")
+      dl_file = next(
+          (
+              f
+              for f in os.listdir(".")
+              if f.startswith(pref) and "_part_" not in f
+          ),
+          None,
+      )
+
     if not dl_file or not os.path.exists(dl_file):
       bot.edit_message_text("⚠️ Не удалось скачать файл.", cid, mid)
       return
@@ -253,7 +305,8 @@ def on_cb(call):
   except Exception as e:
     err = str(e)
     msg_err = (
-        "YouTube просит cookies.txt для этого сервера."
+        "YouTube заблокировал IP сервера (нужен файл cookies.txt в"
+        " репозитории)."
         if "Sign in" in err
         else err[:200]
     )
@@ -285,10 +338,10 @@ def reject_media(msg):
 
 if __name__ == "__main__":
   threading.Thread(target=run_server, daemon=True).start()
-  while True:
-    try:
-      bot.infinity_polling(
-          timeout=20, long_polling_timeout=20, skip_pending=True
-      )
-    except Exception:
-      time.sleep(3)
+while True:
+try:
+bot.infinity_polling(
+timeout=20, long_polling_timeout=20, skip_pending=True
+)
+except Exception:
+time.sleep(3)
