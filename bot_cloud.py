@@ -31,7 +31,11 @@ import telebot
 from telebot import types
 import yt_dlp
 
-TOKEN = os.getenv("BOT_TOKEN")
+TOKEN = (
+    os.getenv("BOT_TOKEN")
+    or os.getenv("TELEGRAM_BOT_TOKEN")
+    or os.getenv("TOKEN")
+)
 if not TOKEN:
   raise RuntimeError("Не задан BOT_TOKEN.")
 
@@ -338,18 +342,20 @@ def handle_download_callback(call):
     if "Sign in to confirm" in err_str or "bot" in err_str.lower():
       reason = (
           "YouTube запросил проверку для IP этого сервера (нужен файл"
-" cookies.txt в репозитории)."
-)
-else:
-reason = err_str[:220]
-bot.edit_message_text(
-f"❌ Ошибка:\n{reason}",
-chat_id,
-msg_id,
-parse_mode="Markdown",
-)
-finally:
-for fname in os.listdir("."):
+          " `cookies.txt` в репозитории)."
+      )
+    else:
+      reason = err_str[:220]
+
+    bot.edit_message_text(
+        f"❌ **Ошибка:**\n{reason}",
+        chat_id,
+        msg_id,
+        parse_mode="Markdown",
+    )
+
+  finally:
+    for fname in os.listdir("."):
 if fname.startswith(file_prefix):
 try:
 os.remove(fname)
@@ -377,7 +383,7 @@ message,
 " или музыку.",
 parse_mode="Markdown",
 )
-if __name__ == "__main__":
+if name == "main":
 print("Timb Media Downloader Bot (Auto-Split 45MB) запущен!", flush=True)
 threading.Thread(target=run_health_server, daemon=True).start()
 while True:
