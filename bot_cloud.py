@@ -334,14 +334,12 @@ def on_cb(call):
 )
 def reject_media(msg):
   bot.reply_to(msg, "🚫 Принимаю только ровную ссылку.")
-
-
 if __name__ == "__main__":
   threading.Thread(target=run_server, daemon=True).start()
-while True:
-try:
-bot.infinity_polling(
-timeout=20, long_polling_timeout=20, skip_pending=True
-)
-except Exception:
-time.sleep(3)
+  while True:
+    try:
+      bot.infinity_polling(
+          timeout=20, long_polling_timeout=20, skip_pending=True
+      )
+    except Exception:
+      time.sleep(3)
