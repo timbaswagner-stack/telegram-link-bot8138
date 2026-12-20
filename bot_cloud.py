@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from urllib.parse import quote, urlparse
+
 
 def ensure_package(module_name, package_name):
   if importlib.util.find_spec(module_name) is None:
@@ -16,14 +16,19 @@ def ensure_package(module_name, package_name):
         "pip",
         "install",
         "--disable-pip-version-check",
+        "-U",
         package_name,
     ])
 
-ensure_package("telebot", "pyTelegramBotAPI")
-ensure_package("requests", "requests")
 
-import requests
+ensure_package("telebot", "pyTelegramBotAPI")
+ensure_package("yt_dlp", "yt-dlp")
+ensure_package("imageio_ffmpeg", "imageio-ffmpeg")
+
+import imageio_ffmpeg
 import telebot
+from telebot import types
+import yt_dlp
 
 TOKEN = os.getenv("BOT_TOKEN")
 if not TOKEN:
@@ -31,9 +36,13 @@ if not TOKEN:
 
 bot = telebot.TeleBot(TOKEN)
 PORT = int(os.getenv("PORT", "8080"))
+FFMPEG_PATH = imageio_ffmpeg.get_ffmpeg_exe()
+
+user_links = {}
 
 # Строгий шаблон: только чистая ссылка без лишнего текста, пробелов и символов в начале и конце
 STRICT_URL_PATTERN = re.compile(r"^https?://[^\s]+$", re.IGNORECASE)
+
 
 class HealthHandler(BaseHTTPRequestHandler):
 
@@ -45,6 +54,7 @@ class HealthHandler(BaseHTTPRequestHandler):
   def log_message(self, *args):
     pass
 
+
 def run_health_server():
   try:
     server = HTTPServer(("0.0.0.0", PORT), HealthHandler)
@@ -53,103 +63,217 @@ def run_health_server():
   except Exception as e:
     print(f"HTTP Error: {e}", flush=True)
 
-def bypass_delta_and_lootlabs(target_url: str):
-  encoded_url = quote(target_url, safe="")
-  headers = {
-      "User-Agent": (
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+
+def build_quality_keyboard(link_id: str):
+  markup = types.InlineKeyboardMarkup(row_width=1)
+  markup.add(
+      types.InlineKeyboardButton(
+          "🔥 Видео — Максимальное качество (1080p Full HD)",
+          callback_data=f"dl_1080:{link_id}",
       ),
-      "Accept": "application/json",
-  }
-  errors = []
-
-  # Список актуальных бесплатных API-шлюзов для Platoboost (Delta) и LootLabs
-  endpoints = [
-      ("BypassVIP", f"https://bypass.vip{encoded_url}"),
-      ("iZen", f"https://izen.lol{encoded_url}"),
-      ("AdBypass", f"https://adbypass.org{encoded_url}"),
-  ]
-
-  for name, api_link in endpoints:
-    try:
-      resp = requests.get(api_link, headers=headers, timeout=25)
-      if resp.status_code == 200:
-        data = resp.json()
-        # Проверяем все возможные поля, куда API кладут результат или ключ
-        res = (
-            data.get("result")
-            or data.get("key")
-            or data.get("destination")
-            or data.get("url")
-        )
-        if res and str(res).strip() and str(res).strip() != target_url:
-          return True, str(res).strip()
-        msg = data.get("message") or data.get("error") or "пустой ответ"
-        errors.append(f"{name}: {msg}")
-      else:
-        errors.append(f"{name}: код {resp.status_code}")
-    except Exception as e:
-      errors.append(f"{name}: таймаут/ошибка")
-
-  # Если ни один бесплатный шлюз не смог пройти
-  domain = urlparse(target_url).netloc
-  reason_text = "\n".join(f"• {err}" for err in errors)
-  return False, (
-      f"Сервис `{domain}` не удалось пройти автоматически.\n\n"
-      f"**Ответы шлюзов:**\n{reason_text}\n\n"
-      "💡 *Примечание:* ссылки `auth.platorelay.com` (Platoboost) и"
-      " `links.lootlabs.gg` часто требуют ручного прохождения или платного"
-      " API-ключа из-за защиты Cloudflare и привязки к IP."
+      types.InlineKeyboardButton(
+          "🎬 Видео — Высокое качество (720p HD)",
+          callback_data=f"dl_720:{link_id}",
+      ),
+      types.InlineKeyboardButton(
+          "📱 Видео — Среднее качество (480p)", callback_data=f"dl_480:{link_id}"
+      ),
+      types.InlineKeyboardButton(
+          "🎵 Только звук (Аудио MP3)", callback_data=f"dl_mp3:{link_id}"
+      ),
+      types.InlineKeyboardButton(
+          "❌ Не надо (Отмена)", callback_data=f"dl_cancel:{link_id}"
+      ),
   )
+  return markup
+
 
 @bot.message_handler(commands=["start", "help"])
 def cmd_start(message):
   text = (
-      "🔗 **Timb Link Bot — обход рекламных ссылок**\n\n"
-      "Этот бот создан для обхода рекламных ссылок (по типу ссылок для"
-      " получения ключа Delta, LootLabs, Linkvertise и др.), чтобы сразу выдать"
-      " конечную ссылку или ключ.\n\n"
-      "📌 **Как отправлять:**\n"
-      "Пришли **ровную, чистую ссылку** (начинающуюся с `http://` или"
-      " `https://`) **без лишних букв, цифр или символов** в начале и в конце."
+      "🎬 **Timb Media Downloader Bot**\n\n"
+      "Я скачиваю видео (до **1080p Full HD**) и музыку с **YouTube, TikTok,"
+      " Instagram, VK, Pinterest** и других площадок!\n\n"
+      "📌 **Как пользоваться:**\n"
+      "Отправь мне **ровную ссылку** (`https://...`) без лишних слов и"
+      " символов в начале и в конце, а затем выбери нужное качество или звук"
+      " кнопкой."
   )
   bot.send_message(message.chat.id, text, parse_mode="Markdown")
 
+
 @bot.message_handler(content_types=["text"])
-def handle_text(message):
+def handle_url(message):
   raw_text = message.text
 
-  # Строгая проверка: ни одного лишнего символа до или после ссылки
   if not STRICT_URL_PATTERN.match(raw_text):
     bot.reply_to(
         message,
-        "❌ **Отклонено!**\n\n"
-        "Я принимаю **только ровную ссылку** без лишних слов, пробелов или"
-        " символов в начале и в конце.",
+        "❌ **Неверный формат!**\n\n"
+        "Я принимаю **только ровную ссылку** без лишних слов, пробелов и"
+        " символов в начале и в конце.\n"
+        "Пример: `https://youtube.com...`",
         parse_mode="Markdown",
     )
     return
 
-  status_msg = bot.reply_to(
-      message, "⏳ Принял ровную ссылку. Пробую обойти через шлюзы..."
+  link_id = f"{message.chat.id}_{message.message_id}"
+  user_links[link_id] = raw_text
+
+  bot.reply_to(
+      message,
+      "🔗 **Ссылка принята!** Выбери качество видео или скачай только звук:",
+      parse_mode="Markdown",
+      reply_markup=build_quality_keyboard(link_id),
   )
 
-  success, result = bypass_delta_and_lootlabs(raw_text)
 
-  if success:
+@bot.callback_query_handler(
+    func=lambda call: call.data.startswith(
+        ("dl_1080:", "dl_720:", "dl_480:", "dl_mp3:", "dl_cancel:")
+    )
+)
+def handle_download_callback(call):
+  mode, link_id = call.data.split(":", 1)
+  chat_id = call.message.chat.id
+  msg_id = call.message.message_id
+
+  if mode == "dl_cancel":
+    user_links.pop(link_id, None)
+    bot.answer_callback_query(call.id, "Отменено")
+    bot.edit_message_text("❌ Скачивание отменено.", chat_id, msg_id)
+    return
+
+  url = user_links.pop(link_id, None)
+  if not url:
+    bot.answer_callback_query(
+        call.id, "Ссылка устарела, отправь её заново.", show_alert=True
+    )
+    return
+
+  bot.answer_callback_query(call.id, "Начинаю загрузку...")
+  bot.edit_message_text(
+      "⏳ Скачиваю и склеиваю видео/звук в выбранном качестве, подожди...",
+      chat_id,
+      msg_id,
+  )
+
+  file_prefix = f"media_{chat_id}_{int(time.time())}"
+  out_template = f"{file_prefix}.%(ext)s"
+
+  ydl_opts = {
+      "outtmpl": out_template,
+      "ffmpeg_location": FFMPEG_PATH,
+      "noplaylist": True,
+      "quiet": True,
+      "no_warnings": True,
+      "http_headers": {
+          "User-Agent": (
+              "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+              " (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+          )
+      },
+  }
+
+  if mode == "dl_1080":
+    ydl_opts["format"] = (
+        "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best[ext=mp4]/best"
+    )
+    ydl_opts["merge_output_format"] = "mp4"
+  elif mode == "dl_720":
+    ydl_opts["format"] = (
+        "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best[ext=mp4]/best"
+    )
+    ydl_opts["merge_output_format"] = "mp4"
+  elif mode == "dl_480":
+    ydl_opts["format"] = (
+        "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best[height<=480][ext=mp4]/worst[ext=mp4]/best"
+    )
+    ydl_opts["merge_output_format"] = "mp4"
+  elif mode == "dl_mp3":
+    ydl_opts["format"] = "bestaudio/best"
+    ydl_opts["postprocessors"] = [{
+        "key": "FFmpegExtractAudio",
+        "preferredcodec": "mp3",
+        "preferredquality": "192",
+    }]
+
+  downloaded_file = None
+
+  try:
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+      info = ydl.extract_info(url, download=True)
+      title = info.get("title", "media")
+
+    for fname in os.listdir("."):
+      if fname.startswith(file_prefix):
+        downloaded_file = fname
+        break
+
+    if not downloaded_file or not os.path.exists(downloaded_file):
+      bot.edit_message_text(
+          "⚠️ Не удалось скачать файл (возможно, видео закрыто настройками"
+          " приватности или ссылка недоступна).",
+          chat_id,
+          msg_id,
+      )
+      return
+
+    size_mb = round(os.path.getsize(downloaded_file) / (1024 * 1024), 1)
     bot.edit_message_text(
-        f"✅ **Готово! Ссылка пройдена:**\n\n`{result}`",
-        message.chat.id,
-        status_msg.message_id,
+        f"📤 Скачано ({size_mb} МБ). Отправляю файл в чат...", chat_id, msg_id
+    )
+
+    with open(downloaded_file, "rb") as media_f:
+      if mode == "dl_mp3":
+        bot.send_audio(
+            chat_id,
+            media_f,
+            title=title[:60],
+            caption=f"🎵 {title}",
+            timeout=180,
+        )
+      else:
+        bot.send_video(
+            chat_id,
+            media_f,
+            caption=f"🎬 {title}",
+            supports_streaming=True,
+            timeout=180,
+        )
+
+    bot.delete_message(chat_id, msg_id)
+
+  except Exception as e:
+    err_str = str(e)
+    if "413" in err_str or "Request Entity Too Large" in err_str:
+      reason = (
+          "Сервер Telegram отклонил отправку, так как файл тяжелее 50 МБ."
+          " Попробуй выбрать **720p**, **480p** или **Только звук**."
+      )
+    elif "Sign in to confirm" in err_str or "bot" in err_str.lower():
+      reason = (
+          "YouTube запросил проверку (нужны cookies), попробуй другую ссылку"
+          " или TikTok/Instagram."
+      )
+    else:
+      reason = err_str[:200]
+
+    bot.edit_message_text(
+        f"❌ **Ошибка:**\n{reason}",
+        chat_id,
+        msg_id,
         parse_mode="Markdown",
     )
-  else:
-    bot.edit_message_text(
-        f"⚠️ **Не удалось обойти ссылку**\n\n{result}",
-        message.chat.id,
-        status_msg.message_id,
-        parse_mode="Markdown",
-    )
+
+  finally:
+    for fname in os.listdir("."):
+      if fname.startswith(file_prefix):
+        try:
+          os.remove(fname)
+        except Exception:
+          pass
+
 
 @bot.message_handler(
     func=lambda message: True,
@@ -169,12 +293,14 @@ def handle_text(message):
 def reject_non_text(message):
   bot.reply_to(
       message,
-      "🚫 Я принимаю только текстовые сообщения с **ровной ссылкой**.",
+      "🚫 Я принимаю только текстовые сообщения с **ровной ссылкой** на видео"
+      " или музыку.",
       parse_mode="Markdown",
   )
 
+
 if __name__ == "__main__":
-  print("Timb Link Bot запущен!", flush=True)
+  print("Timb Media Downloader Bot (No Limits) запущен!", flush=True)
   threading.Thread(target=run_health_server, daemon=True).start()
 
   while True:
@@ -188,3 +314,4 @@ if __name__ == "__main__":
     except Exception as e:
       print(f"Ошибка: {e}", flush=True)
       time.sleep(3)
+
